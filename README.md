@@ -21,8 +21,36 @@ Windows x64 桌面悬浮窗，显示 FlClash 实时上传、下载速度和当�
 - 点击节点名展开切换面板。搜索仅剩一个结果时可按 Enter 选中，Esc 收起。
 - 右键可重置位置或退出小窗，不影响 FlClash 运行。
 
-## 文件校验
+## 源码与构建
 
-压缩包不含 FlClash 客户端、订阅或密钥。此仓库用于分发便携版，安装包位于 Releases。
+本仓库包含独立悬浮窗和联动助手的源码，不包含 FlClash 客户端。
+
+| 入口 | 用途 |
+| --- | --- |
+| [MainWindow.xaml](MainWindow.xaml) / [MainWindow.xaml.cs](MainWindow.xaml.cs) | WPF 界面、速率显示、节点选择、窗口位置与重连 |
+| [Controller.cs](Controller.cs) | 本机控制器连接、流量流、代理组与模式切换 |
+| [Startup/FlClashFloatStart.cpp](Startup/FlClashFloatStart.cpp) | Windows 启动联动助手 |
+| [tests/Program.cs](tests/Program.cs) | 模拟控制器测试，不修改实际网络设置 |
+
+在 Windows x64 上使用 .NET 9 SDK。在仓库根目录执行：
+
+```powershell
+dotnet run --project tests/ControllerTests.csproj -c Release
+dotnet build FlClashFloat.csproj -c Release
+```
+
+生成与便携包相同的目录结构还需要 Visual Studio 2022 的 C++ 桌面开发工具和 Windows SDK。在 x64 开发者 PowerShell 中执行：
+
+```powershell
+dotnet publish FlClashFloat.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -p:SatelliteResourceLanguages=zh-Hans -o bin/portable/app
+cl.exe /nologo /W4 /O1 /MT /EHsc /std:c++17 /utf-8 Startup\FlClashFloatStart.cpp /Foobj\FlClashFloatStart.obj /Febin\portable\FlClashFloatStart.exe /link /SUBSYSTEM:WINDOWS user32.lib
+Copy-Item -LiteralPath 'Startup\使用说明.txt' -Destination 'bin\portable'
+```
+
+输出目录为 `bin/portable`。直接运行 `app/FlClashFloat.exe` 即可，不需要安装助手。
+
+## 便携包校验
+
+Releases 中的 `FlClashFloat-1.0.0-win-x64.zip` 不含 FlClash 客户端、订阅或密钥。
 
 SHA-256: `FC8ECEE832137ACE25122D2141F63C63F63FDB9E9AA2C61AEA77CDA7F8A3BE2B`
