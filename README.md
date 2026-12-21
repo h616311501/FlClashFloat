@@ -2,7 +2,7 @@
 
 Windows x64 桌面悬浮窗，显示 FlClash 实时上传、下载速度和当前代理节点。支持搜索节点、切换代理组、全局 / 规则 / 直连模式，以及记忆窗口位置。
 
-**[下载 Windows x64 便携包 v1.1.0](https://github.com/h616311501/FlClashFloat/releases/download/v1.1.0/FlClashFloat-1.1.0-win-x64.zip)** · [查看发布记录](https://github.com/h616311501/FlClashFloat/releases)
+**[下载 Windows x64 便携包 v1.2.0](https://github.com/h616311501/FlClashFloat/releases/download/v1.2.0/FlClashFloat-1.2.0-win-x64.zip)** · [查看发布记录](https://github.com/h616311501/FlClashFloat/releases)
 
 ## 使用
 
@@ -22,6 +22,12 @@ Windows x64 桌面悬浮窗，显示 FlClash 实时上传、下载速度和当�
 原版 FlClash 使用 [Bearer 控制密钥](https://wiki.metacubex.one/api/)，不使用订阅账号或入站代理密码。「接口账号和密码」只适用于配置了 HTTP Basic 认证的本机接口。手动凭据默认仅用于当前会话；勾选记住时使用 Windows 当前用户的 DPAPI 加密保存。
 
 **看得到列表但无法切换**：401 表示认证失败，403 表示接口拒绝访问。手动组切换后会读回内核结果。规则模式仅改变所选组匹配的新连接，不会断开已有连接；全局模式只显示当前全局链路上的手动组。直连模式不使用代理。
+
+## 显示模式
+
+- **精简模式**：变成小胶囊，只显示当前下载速度。双击胶囊恢复完整模式。
+- **半透明模式**：移除背景和边框，并让鼠标事件穿透悬浮窗，直接点击后面的窗口。开启后点击系统托盘的绿色下载箭头恢复。
+- 两种模式可以叠加。快捷键为 `Ctrl+Alt+F9`（精简）和 `Ctrl+Alt+F10`（鼠标穿透）。右键菜单和展开面板也可以切换。
 
 - 绿色向下箭头为下载，蓝色向上箭头为上传。拖动速度栏可移动窗口。
 - 点击节点名展开切换面板。搜索仅剩一个结果时可按 Enter 选中，Esc 收起。

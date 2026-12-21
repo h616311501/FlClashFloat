@@ -42,8 +42,8 @@ public partial class MainWindow : Window
                     if (old.Id == Environment.ProcessId) continue;
                     try
                     {
-                        if (old.MainModule?.FileVersionInfo is { FileMajorPart: 1, FileMinorPart: 0 })
-                            MessageBox.Show("旧版悬浮窗仍在运行。退出旧小窗后再启动新版，无需关闭 FlClash。", "FlClash 悬浮窗 1.1");
+                        if (old.MainModule?.FileVersionInfo is { FileMajorPart: 1, FileMinorPart: < 2 })
+                            MessageBox.Show("旧版悬浮窗仍在运行。退出旧小窗后再启动新版，无需关闭 FlClash。", "FlClash 悬浮窗 1.2");
                     }
                     catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
                 }
@@ -58,8 +58,8 @@ public partial class MainWindow : Window
         InitializeComponent();
         Controls.IsEnabled = false;
         Left = Top = 0;
-        Loaded += (_, _) => { Restore(); running = Run(shutdown.Token); };
-        Closed += (_, _) => shutdown.Cancel();
+        Loaded += (_, _) => { InitDisplay(); Restore(); running = Run(shutdown.Token); };
+        Closed += (_, _) => { shutdown.Cancel(); DisposeDisplay(); };
     }
 
     async void Configure(object sender, RoutedEventArgs e)
@@ -377,7 +377,7 @@ public partial class MainWindow : Window
         var area = WorkArea();
         double anchor = Top + (above ? Panel.DesiredSize.Height : 0);
         bool open = !Panel.IsVisible;
-        Scroll.Height = Math.Clamp(area.Height - 315, 66, 231);
+        Scroll.Height = Math.Clamp(area.Height - 355, 66, 231);
         Panel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Arrow.RenderTransform = new RotateTransform(open ? 180 : 0);
         UpdateLayout();
