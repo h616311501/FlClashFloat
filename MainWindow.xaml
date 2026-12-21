@@ -58,6 +58,7 @@
   </Border.Background>
   <Border.ContextMenu>
    <ContextMenu>
+    <MenuItem Header="连接设置" Click="Configure"/>
     <MenuItem Header="打开 FlClash" Click="OpenApp"/>
     <MenuItem Header="重置位置" Click="ResetPosition"/>
     <Separator/>
@@ -95,6 +96,7 @@
    <StackPanel Grid.Row="1" x:Name="Panel" Visibility="Collapsed" Margin="5,9,5,8">
     <DockPanel Margin="2,0,0,7">
      <Button DockPanel.Dock="Right" Click="Quit" Padding="6,4" Foreground="{StaticResource Dim}" Content="退出小窗" FontSize="12"/>
+     <Button x:Name="ConnectionButton" DockPanel.Dock="Left" Click="Configure" Padding="6,4" Background="#2A4E5D" Content="连接设置" FontSize="12" Margin="0,0,6,0"/>
      <Button Click="OpenApp" Content="打开 FlClash" Foreground="#8BC8FF" Padding="5,4" HorizontalAlignment="Left"/>
     </DockPanel>
     <StackPanel x:Name="Controls">
@@ -182,7 +184,7 @@
       </StackPanel>
      </ScrollViewer>
     </StackPanel>
-    <TextBlock x:Name="Feedback" Margin="4,8,4,0" FontSize="11" Foreground="{StaticResource Dim}" TextTrimming="CharacterEllipsis"/>
+    <TextBlock x:Name="Feedback" Margin="4,8,4,0" Height="34" FontSize="12" Foreground="{StaticResource Dim}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
    </StackPanel>
   </Grid>
  </Border>

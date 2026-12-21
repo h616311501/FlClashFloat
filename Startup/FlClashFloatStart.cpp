@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cwchar>
 #include <string>
 
 static HANDLE FindFlClash()
@@ -12,9 +13,10 @@ static HANDLE FindFlClash()
         if (!process) continue;
         wchar_t path[MAX_PATH];
         DWORD length = MAX_PATH;
-        if (QueryFullProcessImageNameW(process, 0, path, &length) &&
-            _wcsicmp(path, L"C:\\Program Files\\FlClash\\FlClash.exe") == 0)
-            return process;
+        if (QueryFullProcessImageNameW(process, 0, path, &length)) {
+            const wchar_t* name = std::wcsrchr(path, L'\\');
+            if (name && _wcsicmp(name + 1, L"FlClash.exe") == 0) return process;
+        }
         CloseHandle(process);
     }
     return nullptr;

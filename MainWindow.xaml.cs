@@ -2,8 +2,6 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,7 +17,11 @@ public partial class MainWindow : Window
 {
     static readonly string Position = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlClashFloat", "position.json");
-    readonly CancellationTokenSource shutdown = new();
+    CancellationTokenSource shutdown = new();
+    Connection connection = ConnectionStore.Load();
+    Task running = Task.CompletedTask;
+    bool changingConnection;
+    (string Group, string Node, DateTime Until)? lastChoice;
     Controller? client;
     Snapshot? state;
     Node[] visibleNodes = [];
@@ -31,7 +33,23 @@ public partial class MainWindow : Window
     public static void Main()
     {
         using var single = new Mutex(true, @"Local\FlClashFloat.v1", out var first);
-        if (!first) return;
+        if (!first)
+        {
+            foreach (var old in Process.GetProcessesByName("FlClashFloat"))
+            {
+                using (old)
+                {
+                    if (old.Id == Environment.ProcessId) continue;
+                    try
+                    {
+                        if (old.MainModule?.FileVersionInfo is { FileMajorPart: 1, FileMinorPart: 0 })
+                            MessageBox.Show("旧版悬浮窗仍在运行。退出旧小窗后再启动新版，无需关闭 FlClash。", "FlClash 悬浮窗 1.1");
+                    }
+                    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+                }
+            }
+            return;
+        }
         new Application().Run(new MainWindow());
     }
 
@@ -40,8 +58,34 @@ public partial class MainWindow : Window
         InitializeComponent();
         Controls.IsEnabled = false;
         Left = Top = 0;
-        Loaded += (_, _) => { Restore(); _ = Run(shutdown.Token); };
+        Loaded += (_, _) => { Restore(); running = Run(shutdown.Token); };
         Closed += (_, _) => shutdown.Cancel();
+    }
+
+    async void Configure(object sender, RoutedEventArgs e)
+    {
+        if (writing || changingConnection) return;
+        changingConnection = true;
+        try
+        {
+            var dialog = new ConnectionWindow(connection) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            shutdown.Cancel();
+            await running;
+            if (!IsLoaded) return;
+            shutdown.Dispose();
+            shutdown = new();
+            connection = dialog.Result;
+            client = null;
+            state = null;
+            lastChoice = null;
+            messageUntil = default;
+            Controls.IsEnabled = false;
+            Search.Clear();
+            Feedback.Text = "正在重新连接…";
+            running = Run(shutdown.Token);
+        }
+        finally { changingConnection = false; }
     }
 
     async Task Run(CancellationToken token)
@@ -50,13 +94,13 @@ public partial class MainWindow : Window
         {
             try
             {
-                using var api = Controller.Connect();
+                using var api = Controller.Connect(connection);
                 using var session = CancellationTokenSource.CreateLinkedTokenSource(token);
                 client = api;
-                var stream = api.Traffic(Speed, session.Token);
+                var stream = StreamRates(api, session.Token);
                 try
                 {
-                    while (!stream.IsCompleted)
+                    while (!session.IsCancellationRequested)
                     {
                         if (!writing)
                         {
@@ -64,10 +108,8 @@ public partial class MainWindow : Window
                             try { Render(await api.Read(session.Token)); }
                             finally { refreshing = false; }
                         }
-                        await Task.WhenAny(stream, Task.Delay(5000, session.Token));
-                        token.ThrowIfCancellationRequested();
+                        await Task.Delay(5000, session.Token);
                     }
-                    await stream;
                 }
                 finally
                 {
@@ -79,6 +121,7 @@ public partial class MainWindow : Window
             {
                 client = null;
                 state = null;
+                lastChoice = null;
                 foreach (var field in new[] { Down, Up })
                 {
                     field.Text = "--";
@@ -87,20 +130,33 @@ public partial class MainWindow : Window
                 DownUnit.Text = UpUnit.Text = "KB/s";
                 Dot.Fill = Brushes.Orange;
                 ModeLabel.Text = "重连中";
-                Current.Text = ex switch {
-                    InvalidDataException => "请启用本机控制器和密钥",
-                    HttpRequestException { StatusCode: HttpStatusCode.Unauthorized } => "控制器密钥不匹配",
-                    _ => "未连接 FlClash"
-                };
-                Toggle.ToolTip = "检查 FlClash 是否运行、常规 > 外部控制器是否已开启";
+                Current.Text = Controller.Explain(ex);
+                Toggle.ToolTip = Current.Text + " · 点击展开连接设置";
                 Groups.ItemsSource = null;
                 visibleNodes = [];
                 Nodes.Children.Clear();
                 Controls.IsEnabled = false;
-                Feedback.Text = "请检查 FlClash → 工具 → 常规 → 外部控制器";
+                Feedback.Text = Current.Text + "。点击“连接设置”检查配置。";
                 try { await Task.Delay(2500, token); } catch (OperationCanceledException) { return; }
             }
             catch (Exception) when (token.IsCancellationRequested) { return; }
+        }
+    }
+
+    async Task StreamRates(Controller api, CancellationToken token)
+    {
+        // A missing streaming endpoint must not disable the working node controls.
+        while (!token.IsCancellationRequested)
+        {
+            try { await api.Traffic(Speed, token); }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                Down.Text = Up.Text = "--";
+                Dot.Fill = Brushes.Orange;
+                System.Windows.Automation.AutomationProperties.SetName(Down, "下载暂不可用");
+                System.Windows.Automation.AutomationProperties.SetName(Up, "上传暂不可用");
+                await Task.Delay(3000, token);
+            }
         }
     }
 
@@ -126,25 +182,39 @@ public partial class MainWindow : Window
     void Render(Snapshot next)
     {
         rendering = true;
-        if (state?.Mode != next.Mode) group = null;
+        if (state?.Mode != next.Mode)
+        {
+            group = null;
+            lastChoice = null;
+        }
         state = next;
-        var active = next.Primary;
+        var active = next.Pick(group);
         ModeLabel.Text = next.Mode switch { "global" => "全局", "rule" => "规则", "direct" => "直连", _ => next.Mode };
         Current.Text = next.Mode == "direct" ? "直连 · 不使用代理" : active == null ? "暂无手动代理组" :
-            (next.Mode == "rule" ? Controller.Display(active.Name) + " · " : "") + Controller.Display(active.Now);
+            next.Mode == "global" ? Controller.Display(next.Choices.Last().Now) :
+            Controller.Display(active.Now) + " · " + Controller.Display(active.Name);
         Toggle.ToolTip = Current.Text + "  ·  点击切换";
         Global.IsChecked = next.Mode == "global";
         Direct.IsChecked = next.Mode == "direct";
         Rule.IsChecked = next.Mode == "rule";
         Controls.IsEnabled = !writing;
-        var choices = next.Groups.Where(g => next.Mode != "rule" || g.Name != "GLOBAL").ToArray();
+        var choices = next.Choices;
         if (!Groups.Items.Cast<Group>().Select(g => g.Name).SequenceEqual(choices.Select(g => g.Name)))
             Groups.ItemsSource = choices;
-        var selected = choices.FirstOrDefault(g => g.Name == group) ?? active ?? choices.FirstOrDefault();
-        group = selected?.Name;
+        group = active?.Name;
         Groups.SelectedIndex = Array.FindIndex(choices, g => g.Name == group);
         Groups.IsEnabled = Search.IsEnabled = Scroll.IsEnabled = next.Mode != "direct" && group != null;
         rendering = false;
+        if (lastChoice is { } previous && !writing)
+        {
+            if (previous.Until < DateTime.UtcNow) lastChoice = null;
+            else if (!next.Groups.Any(g => g.Name == previous.Group && g.Now == previous.Node))
+            {
+                Feedback.Text = "节点在切换后又发生变化，请检查 FlClash 配置刷新或其他控制端。";
+                messageUntil = DateTime.UtcNow.AddSeconds(12);
+                lastChoice = null;
+            }
+        }
         ShowNodes();
     }
 
@@ -170,10 +240,10 @@ public partial class MainWindow : Window
         }
         if (writing || DateTime.UtcNow < messageUntil) return;
         Feedback.Text = state.Mode == "direct" ? "直连中，切至全局或规则后可选节点" :
-            selected == null ? "没有可手动切换的代理组" :
+            selected == null ? "没有可手动切换的代理组，请检查订阅或使用全局模式" :
             items.Length == 0 ? "没有匹配的节点" :
             state.Mode == "rule" ? "规则按域名分流，选择仅影响本组" :
-            selected.Name != "GLOBAL" ? "仅更改本组，不改变 GLOBAL 的选择" :
+            selected.Name != "GLOBAL" ? "当前全局线路使用此组，选择将影响新连接" :
             $"{items.Length} 个选项  ·  延迟取自 FlClash 最近一次测速";
     }
 
@@ -181,10 +251,11 @@ public partial class MainWindow : Window
     {
         if (rendering || Groups.SelectedItem is not Group g) return;
         group = g.Name;
+        lastChoice = null;
         Search.Clear();
         messageUntil = default;
         Scroll.ScrollToTop();
-        ShowNodes();
+        if (state != null) Render(state);
     }
 
     void Filter(object sender, TextChangedEventArgs e)
@@ -195,33 +266,38 @@ public partial class MainWindow : Window
         ShowNodes();
     }
 
-    async Task Apply(Func<Controller,Task<Snapshot>> change, string success)
+    async Task<bool> Apply(Func<Controller,Task<Snapshot>> change, string success)
     {
-        if (client is not { } api || writing) return;
+        if (client is not { } api || writing || changingConnection) return false;
         writing = true;
+        lastChoice = null;
+        ConnectionButton.IsEnabled = false;
         Controls.IsEnabled = false;
         Feedback.Text = "正在切换…";
         try
         {
             while (refreshing) await Task.Delay(50, shutdown.Token);
-            if (client != api) return;
+            if (client != api) return false;
             var result = await change(api);
-            if (client != api) return;
+            if (client != api) return false;
             Search.Clear();
             Render(result);
             Scroll.ScrollToTop();
             Feedback.Text = success;
+            return true;
         }
-        catch (Exception) when (shutdown.IsCancellationRequested) { }
-        catch (Exception)
+        catch (Exception) when (shutdown.IsCancellationRequested) { return false; }
+        catch (Exception ex)
         {
             if (state != null) Render(state);
-            Feedback.Text = "未确认切换成功，正在重新获取状态";
+            Feedback.Text = "未切换：" + Controller.Explain(ex);
+            return false;
         }
         finally
         {
             writing = false;
-            messageUntil = DateTime.UtcNow.AddSeconds(3);
+            messageUntil = DateTime.UtcNow.AddSeconds(9);
+            ConnectionButton.IsEnabled = true;
             Controls.IsEnabled = state != null;
         }
     }
@@ -234,8 +310,10 @@ public partial class MainWindow : Window
 
     async void NodeClick(object sender, RoutedEventArgs e)
     {
-        if (group is { } g && ((Button)sender).DataContext is Node n)
-            await Apply(a => a.Select(g, n.Name, shutdown.Token), "已选中：" + n.Label);
+        if (group is not { } g || ((Button)sender).DataContext is not Node n || state == null) return;
+        if (await Apply(a => a.Select(g, n.Name, shutdown.Token),
+            $"已确认 {n.Label} · {Controller.Display(g)}。仅影响匹配的新连接"))
+            lastChoice = (g, n.Name, DateTime.UtcNow.AddSeconds(20));
     }
 
     Rect WorkArea()
@@ -299,7 +377,7 @@ public partial class MainWindow : Window
         var area = WorkArea();
         double anchor = Top + (above ? Panel.DesiredSize.Height : 0);
         bool open = !Panel.IsVisible;
-        Scroll.Height = Math.Clamp(area.Height - 290, 66, 231);
+        Scroll.Height = Math.Clamp(area.Height - 315, 66, 231);
         Panel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Arrow.RenderTransform = new RotateTransform(open ? 180 : 0);
         UpdateLayout();
@@ -310,7 +388,6 @@ public partial class MainWindow : Window
         Clamp();
         if (open)
         {
-            group = state?.Primary?.Name;
             Search.Clear();
             if (state != null) Render(state);
             Scroll.ScrollToTop();
@@ -331,8 +408,12 @@ public partial class MainWindow : Window
 
     void OpenApp(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.ProgramFiles), "FlClash", "FlClash.exe")) { UseShellExecute = true }); }
+        try
+        {
+            string? path = Process.GetProcessesByName("FlClash").FirstOrDefault()?.MainModule?.FileName;
+            path ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "FlClash", "FlClash.exe");
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
         catch (System.ComponentModel.Win32Exception) { MessageBox.Show("找不到 FlClash.exe", Title); }
     }
 
