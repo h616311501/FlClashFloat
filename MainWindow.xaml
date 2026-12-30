@@ -63,6 +63,9 @@
     <MenuItem x:Name="CompactMenu" Header="精简模式 · 仅下载" IsCheckable="True" Click="ToggleCompact"/>
     <MenuItem x:Name="PassMenu" Header="半透明模式 · 鼠标穿透" IsCheckable="True" Click="TogglePass"/>
     <Separator/>
+    <MenuItem Header="工具">
+     <MenuItem Header="不进入代理的应用" Click="DirectApps"/>
+    </MenuItem>
     <MenuItem Header="连接设置" Click="Configure"/>
     <MenuItem Header="打开 FlClash" Click="OpenApp"/>
     <MenuItem Header="重置位置" Click="ResetPosition"/>
@@ -115,6 +118,7 @@
      <Button x:Name="ConnectionButton" DockPanel.Dock="Left" Click="Configure" Padding="6,4" Background="#2A4E5D" Content="连接设置" FontSize="12" Margin="0,0,6,0"/>
      <Button Click="OpenApp" Content="打开 FlClash" Foreground="#8BC8FF" Padding="5,4" HorizontalAlignment="Left"/>
     </DockPanel>
+    <Button Content="工具 · 不进入代理的应用" Click="DirectApps" Padding="5,5" Margin="0,0,0,6" Background="#224A4D" HorizontalContentAlignment="Center"/>
     <UniformGrid Columns="2" Margin="0,0,0,8">
      <Button x:Name="CompactButton" Click="ToggleCompact" Background="#273F50" Margin="0,0,3,0" Padding="0,6" FontSize="12" HorizontalContentAlignment="Center" Content="精简 · 仅下载"/>
      <Button x:Name="PassButton" Click="TogglePass" Background="#273F50" Margin="3,0,0,0" Padding="0,6" FontSize="12" HorizontalContentAlignment="Center" Content="半透明 · 穿透"/>
@@ -125,7 +129,8 @@
       <RadioButton x:Name="Rule" Content="规则" Tag="rule" Click="ModeClick"/>
       <RadioButton x:Name="Direct" Content="直连" Tag="direct" Click="ModeClick"/>
      </UniformGrid>
-     <DockPanel Margin="1,10,1,8">
+     <TextBlock x:Name="RoutingHint" TextWrapping="Wrap" Margin="3,8,3,5" FontSize="12" Foreground="{StaticResource Dim}"/>
+     <DockPanel x:Name="GroupPicker" Margin="1,4,1,8">
       <TextBlock Text="代理组" Foreground="{StaticResource Dim}" Margin="2,0,10,0" VerticalAlignment="Center"/>
       <ComboBox x:Name="Groups" DisplayMemberPath="Label" SelectionChanged="GroupChanged" Height="30" AutomationProperties.Name="选择代理组">
        <ComboBox.Template>
@@ -158,7 +163,21 @@
        </ComboBox.ItemContainerStyle>
       </ComboBox>
      </DockPanel>
-     <Grid Margin="1,0,1,8">
+     <StackPanel x:Name="RouteBoard" Visibility="Collapsed" Margin="1,0,1,8">
+      <DockPanel Height="28">
+       <Button x:Name="TestGoogle" DockPanel.Dock="Right" Content="测速" Foreground="#8BC8FF" Padding="6,0" Click="TestRoute" Tag="0" AutomationProperties.Name="测试Google节点延迟"/>
+       <TextBlock x:Name="GoogleDelay" DockPanel.Dock="Right" Text="--" Foreground="#72F4D0" Margin="5,0" VerticalAlignment="Center"/>
+       <TextBlock Text="Google 节点" VerticalAlignment="Center" FontWeight="SemiBold"/>
+      </DockPanel>
+      <ComboBox x:Name="GoogleNode" Height="32" DisplayMemberPath="RouteLabel" SelectedValuePath="Name" MaxDropDownHeight="300" Foreground="#132536" VerticalContentAlignment="Center" SelectionChanged="RouteChanged" AutomationProperties.Name="切换Google节点"/>
+      <DockPanel Height="28">
+       <Button x:Name="TestNormal" DockPanel.Dock="Right" Content="测速" Foreground="#8BC8FF" Padding="6,0" Click="TestRoute" Tag="1" AutomationProperties.Name="测试普通节点延迟"/>
+       <TextBlock x:Name="NormalDelay" DockPanel.Dock="Right" Text="--" Foreground="#72F4D0" Margin="5,0" VerticalAlignment="Center"/>
+       <TextBlock Text="普通节点" VerticalAlignment="Center" FontWeight="SemiBold"/>
+      </DockPanel>
+      <ComboBox x:Name="NormalNode" Height="32" DisplayMemberPath="RouteLabel" SelectedValuePath="Name" MaxDropDownHeight="300" Foreground="#132536" VerticalContentAlignment="Center" SelectionChanged="RouteChanged" AutomationProperties.Name="切换普通节点"/>
+     </StackPanel>
+     <Grid x:Name="SearchArea" Margin="1,0,1,8">
       <Border Background="#101925" CornerRadius="7"/>
       <TextBox x:Name="Search" Padding="9,0" Background="Transparent" BorderThickness="0" Height="33" VerticalContentAlignment="Center"
                Foreground="White" CaretBrush="White" TextChanged="Filter" AutomationProperties.Name="搜索节点"/>

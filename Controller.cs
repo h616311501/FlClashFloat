@@ -13,13 +13,48 @@ using System.Threading.Tasks;
 
 namespace FlClashFloat;
 
-record Node(string Name, string Label, string Delay, bool Current);
+record Node(string Name, string Label, string Delay, bool Current, string? Provider = null)
+{
+    public string Source => Provider?.Replace("配置池-nanoPort", "nano").Replace("配置池-", "") ?? "djjc";
+    public string ShortLabel => Provider == null ? Label : Controller.Display(Name[(Provider.Length + 2)..].TrimStart());
+    public string RouteLabel => $"{Source} · {ShortLabel}";
+}
 record Group(string Name, string Now, Node[] Nodes)
 {
     public string Label => Name == "GLOBAL" ? "GLOBAL  ·  全局代理" : Controller.Display(Name);
 }
 record Snapshot(string Mode, Group[] Groups)
 {
+    public Group? Route(int index)
+    {
+        if (Mode != "rule" || index is not (0 or 1)) return null;
+        var name = index == 0 ? "Google 节点" : "普通节点";
+        var legacy = index == 0 ? "Google专用" : "普通代理";
+        return Groups.FirstOrDefault(g => g.Name == name) ?? Groups.FirstOrDefault(g => g.Name == legacy);
+    }
+
+    public bool HasSplitRoutes => Route(0) != null && Route(1) != null;
+
+    public Node[] RouteNodes(int index, string filter)
+    {
+        if (!HasSplitRoutes || Route(index) is not Group route) return [];
+        return route.Nodes.Where(n => n.Name is not ("DIRECT" or "REJECT" or "REJECT-DROP") &&
+            n.Delay != "策略组" && !Groups.Any(g => g.Name == n.Name) &&
+            (n.Current || n.RouteLabel.Contains(filter, StringComparison.OrdinalIgnoreCase))).ToArray();
+    }
+
+    public Node? ResolveNode(Group group)
+    {
+        var seen = new HashSet<string>();
+        while (seen.Add(group.Name))
+        {
+            if (Groups.FirstOrDefault(g => g.Name == group.Now) is not Group nested)
+                return group.Nodes.FirstOrDefault(n => n.Name == group.Now);
+            group = nested;
+        }
+        return null;
+    }
+
     public Group? Primary => Choices.FirstOrDefault();
 
     // Only expose groups on the active GLOBAL chain. Editing another group
@@ -97,7 +132,7 @@ sealed class Connection
     }
 }
 
-sealed class Controller : IDisposable
+sealed partial class Controller : IDisposable
 {
     readonly HttpClient http;
     public static Controller Connect(Connection settings) =>
@@ -149,8 +184,16 @@ sealed class Controller : IDisposable
         return label.Length == 0 ? name : label;
     }
 
-    static bool Usable(string name) => name != "REJECT" && name != "REJECT-DROP" &&
-        !new[] { "剩余流量", "距离下次重置", "套餐到期", "流量重置", "过期时间" }.Any(Display(name).StartsWith);
+    static string? ProviderOf(string name) => name.StartsWith("[配置池-", StringComparison.Ordinal) && name.IndexOf(']') is int end && end > 5
+        ? name[1..end] : null;
+
+    static bool Usable(string name)
+    {
+        var provider = ProviderOf(name);
+        var label = Display(provider == null ? name : name[(provider.Length + 2)..].TrimStart());
+        return name is not ("REJECT" or "REJECT-DROP") &&
+            !new[] { "剩余流量", "距离下次重置", "套餐到期", "流量重置", "过期时间", "官网", "请使用最新代理工具", "倍率提示" }.Any(label.StartsWith);
+    }
 
     public async Task<Snapshot> Read(CancellationToken token)
     {
@@ -158,11 +201,32 @@ sealed class Controller : IDisposable
         var mode = config!.RootElement.GetProperty("mode").GetString()!.ToLowerInvariant();
         using var data = await http.GetFromJsonAsync<JsonDocument>("proxies", token);
         var proxies = data!.RootElement.GetProperty("proxies");
+        var extraDelays = new Dictionary<string,string>();
+        if (proxies.TryGetProperty("Google 节点", out _) || proxies.TryGetProperty("普通节点", out _) ||
+            proxies.TryGetProperty("Google专用", out _) || proxies.TryGetProperty("普通代理", out _))
+        {
+            try
+            {
+                using var pools = await http.GetFromJsonAsync<JsonDocument>("providers/proxies", token);
+                foreach (var pool in pools!.RootElement.GetProperty("providers").EnumerateObject())
+                {
+                    if (!pool.Name.StartsWith("配置池-") || !pool.Value.TryGetProperty("proxies", out var list) || list.ValueKind != JsonValueKind.Array) continue;
+                    foreach (var item in list.EnumerateArray())
+                        if (item.TryGetProperty("name", out var key) && key.GetString() is string name)
+                            extraDelays[name] = History(item);
+                }
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException or JsonException or KeyNotFoundException) { }
+        }
         string Delay(string name)
         {
             if (name == "DIRECT") return "直连";
-            if (!proxies.TryGetProperty(name, out var proxy)) return "";
+            if (!proxies.TryGetProperty(name, out var proxy)) return extraDelays.GetValueOrDefault(name, "");
             if (proxy.TryGetProperty("all", out _)) return "策略组";
+            return History(proxy);
+        }
+        static string History(JsonElement proxy)
+        {
             if (!proxy.TryGetProperty("history", out var h) || h.ValueKind != JsonValueKind.Array || h.GetArrayLength() == 0 ||
                 !h[h.GetArrayLength()-1].TryGetProperty("delay", out var delay) || delay.ValueKind != JsonValueKind.Number ||
                 !delay.TryGetInt32(out int ms)) return "";
@@ -176,10 +240,20 @@ sealed class Controller : IDisposable
             string current = p.Value.GetProperty("now").GetString() ?? "";
             var nodes = all.EnumerateArray().Select(x => x.GetString()!)
                 .Where(n => Usable(n) || n == current)
-                .Select(n => new Node(n, Display(n), Delay(n), n == current)).ToArray();
+                .Select(n => new Node(n, Display(n), Delay(n), n == current, ProviderOf(n))).ToArray();
             groups.Add(new Group(p.Name, current, nodes));
         }
         return new Snapshot(mode, groups.ToArray());
+    }
+
+    public async Task<Snapshot> SelectRoute(int index, string node, CancellationToken token)
+    {
+        var before = await Read(token);
+        if (before.Route(index) is not Group route || !before.RouteNodes(index, "").Any(n => n.Name == node))
+            throw new InvalidDataException("模式或节点已变化，未提交切换");
+        var result = await Select(route.Name, node, token);
+        if (!result.HasSplitRoutes) throw new InvalidDataException("当前模式已变化，请检查实际出口");
+        return result;
     }
 
     public async Task<Snapshot> Select(string group, string node, CancellationToken token)
@@ -193,6 +267,22 @@ sealed class Controller : IDisposable
             if (result.Groups.Any(g => g.Name == group && g.Now == node)) return result;
         }
         throw new InvalidDataException("内核未确认节点变化，请检查代理组");
+    }
+
+    public async Task<int> Delay(string node, CancellationToken token)
+    {
+        var url = Uri.EscapeDataString("https://www.gstatic.com/generate_204");
+        var key = Uri.EscapeDataString(node);
+        var endpoint = ProviderOf(node) is string pool
+            ? $"providers/proxies/{Uri.EscapeDataString(pool)}/{key}/healthcheck"
+            : $"proxies/{key}/delay";
+        using var response = await http.GetAsync($"{endpoint}?url={url}&timeout=3500", token);
+        response.EnsureSuccessStatusCode();
+        using var body = await response.Content.ReadFromJsonAsync<JsonDocument>(cancellationToken: token);
+        if (body?.RootElement.TryGetProperty("delay", out var value) != true ||
+            !value.TryGetInt32(out var delay) || delay <= 0)
+            throw new InvalidDataException("内核没有返回节点延迟");
+        return delay;
     }
 
     public async Task<Snapshot> ChangeMode(string mode, CancellationToken token)

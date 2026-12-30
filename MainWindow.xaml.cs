@@ -62,6 +62,7 @@ public partial class MainWindow : Window
         Closed += (_, _) => { shutdown.Cancel(); DisposeDisplay(); };
     }
 
+
     async void Configure(object sender, RoutedEventArgs e)
     {
         if (writing || changingConnection) return;
@@ -132,6 +133,8 @@ public partial class MainWindow : Window
                 ModeLabel.Text = "重连中";
                 Current.Text = Controller.Explain(ex);
                 Toggle.ToolTip = Current.Text + " · 点击展开连接设置";
+                RouteBoard.Visibility = Visibility.Collapsed;
+                RoutingHint.Text = "未连接，无法确认当前出口";
                 Groups.ItemsSource = null;
                 visibleNodes = [];
                 Nodes.Children.Clear();
@@ -186,6 +189,9 @@ public partial class MainWindow : Window
         {
             group = null;
             lastChoice = null;
+            messageUntil = default;
+            GoogleNode.IsDropDownOpen = NormalNode.IsDropDownOpen = false;
+            Search.Clear();
         }
         state = next;
         var active = next.Pick(group);
@@ -193,7 +199,10 @@ public partial class MainWindow : Window
         Current.Text = next.Mode == "direct" ? "直连 · 不使用代理" : active == null ? "暂无手动代理组" :
             next.Mode == "global" ? Controller.Display(next.Choices.Last().Now) :
             Controller.Display(active.Now) + " · " + Controller.Display(active.Name);
-        Toggle.ToolTip = Current.Text + "  ·  点击切换";
+        if (next.HasSplitRoutes) Current.Text = "Google / 普通 · 双路分流";
+        Toggle.ToolTip = next.HasSplitRoutes
+            ? $"Google：{next.ResolveNode(next.Route(0)!)?.RouteLabel}\n普通：{next.ResolveNode(next.Route(1)!)?.RouteLabel}"
+            : Current.Text + "  ·  点击切换";
         Global.IsChecked = next.Mode == "global";
         Direct.IsChecked = next.Mode == "direct";
         Rule.IsChecked = next.Mode == "rule";
@@ -204,6 +213,19 @@ public partial class MainWindow : Window
         group = active?.Name;
         Groups.SelectedIndex = Array.FindIndex(choices, g => g.Name == group);
         Groups.IsEnabled = Search.IsEnabled = Scroll.IsEnabled = next.Mode != "direct" && group != null;
+        RoutingHint.Text = next.Mode switch
+        {
+            "global" => "全局：由 GLOBAL 统一选路，不按网站分流。",
+            "direct" => "直连：不使用代理节点。",
+            _ when next.HasSplitRoutes => "Google 和 Antigravity 走 Google 节点，其余需代理的连接走普通节点。",
+            _ => "规则：按当前配置的代理组分流。"
+        };
+        GroupPicker.Visibility = next.HasSplitRoutes || next.Mode == "direct" || (next.Mode == "global" && choices.Length == 1)
+            ? Visibility.Collapsed : Visibility.Visible;
+        SearchArea.Visibility = next.Mode == "direct" ? Visibility.Collapsed : Visibility.Visible;
+        RouteBoard.Visibility = next.HasSplitRoutes ? Visibility.Visible : Visibility.Collapsed;
+        Scroll.Visibility = next.HasSplitRoutes || next.Mode == "direct" ? Visibility.Collapsed : Visibility.Visible;
+        if (next.HasSplitRoutes) RenderRoutes();
         rendering = false;
         if (lastChoice is { } previous && !writing)
         {
@@ -218,9 +240,50 @@ public partial class MainWindow : Window
         ShowNodes();
     }
 
+    readonly bool[] testing = new bool[2];
+    ComboBox[] RouteBoxes => [GoogleNode, NormalNode];
+    TextBlock[] Delays => [GoogleDelay, NormalDelay];
+    Button[] Tests => [TestGoogle, TestNormal];
+
+    void RenderRoutes()
+    {
+        if (state is not { HasSplitRoutes: true }) return;
+        for (int i = 0; i < 2; i++)
+        {
+            var box = RouteBoxes[i];
+            var route = state.Route(i)!;
+            var node = state.ResolveNode(route);
+            var options = state.RouteNodes(i, Search.Text.Trim());
+            if (!box.IsDropDownOpen || writing)
+            {
+                if (!options.Any(n => n.Name == route.Now))
+                {
+                    var status = new Node(route.Now, $"跟随 {route.Now} · {node?.ShortLabel}", "策略组", true);
+                    options = options.Prepend(status).ToArray();
+                }
+                if (!box.Items.Cast<Node>().SequenceEqual(options)) box.ItemsSource = options;
+                box.SelectedValue = route.Now;
+            }
+            box.ToolTip = $"{route.Name}：{node?.RouteLabel ?? route.Now}";
+            Tests[i].IsEnabled = !testing[i] && node != null;
+            if (!testing[i]) Delays[i].Text = string.IsNullOrEmpty(node?.Delay) ? "--" : node.Delay;
+        }
+    }
+
     void ShowNodes()
     {
         if (state == null || !Panel.IsVisible) return;
+        if (state.HasSplitRoutes)
+        {
+            if (visibleNodes.Length != 0)
+            {
+                Nodes.Children.Clear();
+                visibleNodes = [];
+            }
+            if (!writing && DateTime.UtcNow >= messageUntil)
+                Feedback.Text = Search.Text.Trim().Length == 0 ? "选择节点立即切换对应组，仅影响新连接。" : "已筛选两组节点，当前选择始终保留。";
+            return;
+        }
         var selected = state.Groups.FirstOrDefault(g => g.Name == group);
         string filter = Search.Text.Trim();
         Node[] items = state.Mode == "direct" || selected == null ? [] :
@@ -258,9 +321,59 @@ public partial class MainWindow : Window
         if (state != null) Render(state);
     }
 
+    async void RouteChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (rendering || writing || sender is not ComboBox { SelectedItem: Node item } box) return;
+        int index = box == GoogleNode ? 0 : 1;
+        if (state?.Route(index) is not Group route || route.Now == item.Name || !state.HasSplitRoutes) return;
+        if (await Apply(a => a.SelectRoute(index, item.Name, shutdown.Token),
+            $"已确认 {route.Name} · {item.RouteLabel}"))
+            lastChoice = (route.Name, item.Name, DateTime.UtcNow.AddSeconds(20));
+    }
+
+    string? TestTarget(int index) => state?.Route(index) is Group route && state.HasSplitRoutes
+        ? state.ResolveNode(route)?.Name : null;
+
+    async void TestRoute(object sender, RoutedEventArgs e)
+    {
+        int index = sender == TestGoogle ? 0 : 1;
+        if (client is not { } api || TestTarget(index) is not string node || writing || testing[index]) return;
+        var delay = Delays[index];
+        testing[index] = true;
+        Tests[index].IsEnabled = false;
+        delay.Text = "测试中";
+        try
+        {
+            var ms = await api.Delay(node, shutdown.Token);
+            if (client != api || node != TestTarget(index)) return;
+            delay.Text = $"{ms} ms";
+            Feedback.Text = $"{Controller.Display(node)} 延迟 {ms} ms";
+        }
+        catch (Exception ex)
+        {
+            if (client != api || node != TestTarget(index) || shutdown.IsCancellationRequested) return;
+            delay.Text = "失败";
+            Feedback.Text = $"测速失败：{Controller.Explain(ex)}";
+        }
+        finally
+        {
+            testing[index] = false;
+            if (client != api || node != TestTarget(index)) delay.Text = "--";
+            Tests[index].IsEnabled = TestTarget(index) != null;
+            messageUntil = DateTime.UtcNow.AddSeconds(7);
+        }
+    }
+
     void Filter(object sender, TextChangedEventArgs e)
     {
         Hint.Visibility = Search.Text.Length == 0 ? Visibility.Visible : Visibility.Hidden;
+        if (rendering) return;
+        if (state?.HasSplitRoutes == true)
+        {
+            rendering = true;
+            try { RenderRoutes(); }
+            finally { rendering = false; }
+        }
         messageUntil = default;
         Scroll.ScrollToTop();
         ShowNodes();
@@ -377,7 +490,7 @@ public partial class MainWindow : Window
         var area = WorkArea();
         double anchor = Top + (above ? Panel.DesiredSize.Height : 0);
         bool open = !Panel.IsVisible;
-        Scroll.Height = Math.Clamp(area.Height - 355, 66, 231);
+        Scroll.Height = Math.Clamp(area.Height - 448, 66, 231);
         Panel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         Arrow.RenderTransform = new RotateTransform(open ? 180 : 0);
         UpdateLayout();
@@ -398,7 +511,8 @@ public partial class MainWindow : Window
 
     void KeyPressed(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && Panel.IsVisible && !Groups.IsDropDownOpen) TogglePanel(sender, e);
+        if (e.Key == Key.Escape && Panel.IsVisible && !Groups.IsDropDownOpen &&
+            !RouteBoxes.Any(b => b.IsDropDownOpen)) TogglePanel(sender, e);
         if (e.Key == Key.Enter && Search.IsKeyboardFocused && Nodes.Children.Count == 1 && !string.IsNullOrWhiteSpace(Search.Text))
         {
             e.Handled = true;

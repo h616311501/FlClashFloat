@@ -2,7 +2,15 @@
 
 Windows x64 桌面悬浮窗，显示 FlClash 实时上传、下载速度和当前代理节点。支持搜索节点、切换代理组、全局 / 规则 / 直连模式，以及记忆窗口位置。
 
-**[下载 Windows x64 便携包 v1.2.0](https://github.com/h616311501/FlClashFloat/releases/download/v1.2.0/FlClashFloat-1.2.0-win-x64.zip)** · [查看发布记录](https://github.com/h616311501/FlClashFloat/releases)
+**[下载 Windows x64 便携包 v1.3.0](https://github.com/h616311501/FlClashFloat/releases/download/v1.3.0/FlClashFloat-1.3.0-win-x64.zip)** · [查看发布记录](https://github.com/h616311501/FlClashFloat/releases)
+
+## 1.3.0 使用说明
+
+解压整个目录后直接运行 `app/FlClashFloat.exe`，无需单独安装 .NET。可选的 FlClashFloatStart.exe 与 app 目录保持同级，用于跟随 FlClash 启动。设置存放在当前用户的本地应用数据目录。
+
+- 规则模式识别「Google 节点」「普通节点」及旧组名。可分别切换节点、搜索来源和测延迟。全局模式按 GLOBAL 选路。
+- 右键悬浮窗 → 工具 → 不进入代理的应用。该功能仅适用于默认本机连接和已有唯一兼容分流脚本的配置，不会自动创建订阅或规则组。按进程名匹配，DIRECT 不等于绕过 TUN。
+- 普通配置仍可使用原有节点选择功能。便携包不含 FlClash 主程序、个人脚本、密钥或订阅。
 
 ## 使用
 
